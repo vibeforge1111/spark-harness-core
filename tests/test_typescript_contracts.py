@@ -484,6 +484,7 @@ class TypeScriptContractTests(unittest.TestCase):
             const action = envelope.proposed_actions[0];
             const authorization = {
               schema_version: 'authorization-decision-v1',
+              wire_contract_version: core.HARNESS_CORE_WIRE_CONTRACT_VERSION,
               decision_id: 'decision:spawner-dispatch',
               created_at: '2026-06-02T00:00:00.000Z',
               turn_id: envelope.turn_id,
@@ -505,6 +506,12 @@ class TypeScriptContractTests(unittest.TestCase):
               envelope,
               authorizations: [authorization]
             });
+            const wireContractNegotiation = core.negotiateHarnessCoreWireContract({
+              producer_version: core.HARNESS_CORE_WIRE_CONTRACT_VERSION + 1,
+              producer_min_version: core.HARNESS_CORE_WIRE_CONTRACT_VERSION,
+              consumer_version: core.HARNESS_CORE_WIRE_CONTRACT_VERSION,
+              consumer_min_version: core.HARNESS_CORE_WIRE_CONTRACT_VERSION
+            });
             const authorizedGovernorDecision = core.createHarnessCoreAuthorizedGovernorDecision({
               envelope,
               tool_name: 'spawner.dispatch',
@@ -513,6 +520,24 @@ class TypeScriptContractTests(unittest.TestCase):
                 write_allowed: true,
                 publish_allowed: false
               }
+            });
+            const nProducerGovernorDecision = JSON.parse(JSON.stringify(authorizedGovernorDecision));
+            nProducerGovernorDecision.wire_contract_version = core.HARNESS_CORE_WIRE_CONTRACT_VERSION + 1;
+            const nProducerGovernorVerification = core.verifyHarnessCoreGovernorToolAuthority({
+              governor_decision: nProducerGovernorDecision,
+              tool_name: 'spawner.dispatch',
+              owner_system: 'spawner-ui',
+              action_type: 'launch_mission',
+              now: '2026-06-09T11:55:00.000Z'
+            });
+            const tooNewGovernorDecision = JSON.parse(JSON.stringify(authorizedGovernorDecision));
+            tooNewGovernorDecision.wire_contract_version = core.HARNESS_CORE_WIRE_CONTRACT_VERSION + 2;
+            const tooNewGovernorVerification = core.verifyHarnessCoreGovernorToolAuthority({
+              governor_decision: tooNewGovernorDecision,
+              tool_name: 'spawner.dispatch',
+              owner_system: 'spawner-ui',
+              action_type: 'launch_mission',
+              now: '2026-06-09T11:55:00.000Z'
             });
             const finalizedAuthorizedLedger = core.finalizeHarnessCoreToolCallLedger({
               ledger: authorizedGovernorDecision.tool_ledgers[0],
@@ -727,6 +752,9 @@ class TypeScriptContractTests(unittest.TestCase):
               machineEnvelope,
               machineGovernorDecision,
               governorDecision,
+              wireContractNegotiation,
+              nProducerGovernorVerification,
+              tooNewGovernorVerification,
               authorizedGovernorDecision,
               finalizedAuthorizedLedger,
               governorConsumerVerification,
@@ -818,6 +846,7 @@ class TypeScriptContractTests(unittest.TestCase):
         self.assertEqual(payload["machineGovernorDecision"]["authorizations"][0]["verdict"], "deny")
         self.assertIn("envelope_not_executable", payload["machineGovernorDecision"]["authorizations"][0]["reasons"])
         self.assertEqual(payload["governorDecision"]["schema_version"], "governor-decision-v1")
+        self.assertEqual(payload["governorDecision"]["wire_contract_version"], 1)
         self.assertEqual(payload["governorDecision"]["outcome"], "degrade")
         self.assertTrue(payload["governorDecision"]["execution_boundary"]["legacy_authority_demoted"])
         self.assertEqual(payload["governorDecision"]["execution_boundary"]["authorized_action_count"], 1)
@@ -827,6 +856,15 @@ class TypeScriptContractTests(unittest.TestCase):
             payload["governorDecision"]["execution_boundary"]["reasons"],
         )
         self.assertEqual(payload["authorizedGovernorDecision"]["schema_version"], "governor-decision-v1")
+        self.assertEqual(payload["authorizedGovernorDecision"]["wire_contract_version"], 1)
+        self.assertEqual(payload["authorizedGovernorDecision"]["authorizations"][0]["wire_contract_version"], 1)
+        self.assertEqual(payload["authorizedGovernorDecision"]["tool_ledgers"][0]["wire_contract_version"], 1)
+        self.assertTrue(payload["wireContractNegotiation"]["allowed"])
+        self.assertEqual(payload["wireContractNegotiation"]["agreed_version"], 1)
+        self.assertTrue(payload["nProducerGovernorVerification"]["allowed"])
+        self.assertEqual(payload["nProducerGovernorVerification"]["reason_codes"], [])
+        self.assertFalse(payload["tooNewGovernorVerification"]["allowed"])
+        self.assertIn("wire_contract_no_overlap", payload["tooNewGovernorVerification"]["reason_codes"])
         self.assertEqual(payload["authorizedGovernorDecision"]["outcome"], "execute")
         self.assertEqual(payload["authorizedGovernorDecision"]["authorizations"][0]["verdict"], "allow")
         self.assertEqual(payload["authorizedGovernorDecision"]["tool_ledgers"][0]["tool_name"], "spawner.dispatch")
