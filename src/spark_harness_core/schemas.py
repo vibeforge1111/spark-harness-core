@@ -4,6 +4,7 @@ import json
 import os
 import sys
 from functools import lru_cache
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,32 @@ class SchemaValidationError(ValueError):
     """Raised when a Spark harness object does not satisfy its contract."""
 
 
+def _distribution_schema_dir() -> Path | None:
+    """Locate data-files relative to the installed Harness distribution.
+
+    ``sys.prefix`` can point at a transient overlay when callers use tools such
+    as ``uv run --with``. Distribution metadata remains anchored to the wheel
+    that actually supplied this module, so prefer its recorded data-file path.
+    """
+
+    try:
+        installed = distribution("spark-harness-core")
+    except PackageNotFoundError:
+        return None
+
+    for relative_path in installed.files or ():
+        candidate = Path(str(relative_path))
+        if (
+            candidate.name.endswith(".schema.json")
+            and candidate.parent.name == "schemas"
+            and candidate.parent.parent.name == "spark-harness-core"
+        ):
+            directory = Path(installed.locate_file(relative_path)).resolve().parent
+            if directory.is_dir():
+                return directory
+    return None
+
+
 def schema_dir() -> Path:
     configured = os.environ.get("SPARK_HARNESS_SCHEMA_DIR")
     if configured:
@@ -23,6 +50,9 @@ def schema_dir() -> Path:
     source_checkout = Path(__file__).resolve().parents[2] / "schemas"
     if source_checkout.is_dir():
         return source_checkout
+    installed_distribution = _distribution_schema_dir()
+    if installed_distribution is not None:
+        return installed_distribution
     return Path(sys.prefix) / "share" / "spark-harness-core" / "schemas"
 
 
