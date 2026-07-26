@@ -463,6 +463,7 @@ class TypeScriptContractTests(unittest.TestCase):
               mutationClass: 'launches_mission',
               source: 'execution-panel',
               reason: 'User started execution from Spawner.',
+              turnId: 'turn:spawner-edge',
               requestId: 'dispatch-vnext-test',
               target: 'mission-vnext-test'
             });
@@ -515,6 +516,7 @@ class TypeScriptContractTests(unittest.TestCase):
             const authorizedGovernorDecision = core.createHarnessCoreAuthorizedGovernorDecision({
               envelope,
               tool_name: 'spawner.dispatch',
+              now: '2026-06-09T11:50:00.000Z',
               restrictions: {
                 network_allowed: false,
                 write_allowed: true,
@@ -539,6 +541,12 @@ class TypeScriptContractTests(unittest.TestCase):
               action_type: 'launch_mission',
               now: '2026-06-09T11:55:00.000Z'
             });
+            const nonExpiringGovernorDecision = core.createHarnessCoreAuthorizedGovernorDecision({
+              envelope,
+              tool_name: 'spawner.dispatch',
+              now: '2026-06-09T11:50:00.000Z',
+              ttl_seconds: null
+            });
             const finalizedAuthorizedLedger = core.finalizeHarnessCoreToolCallLedger({
               ledger: authorizedGovernorDecision.tool_ledgers[0],
               status: 'success',
@@ -549,14 +557,16 @@ class TypeScriptContractTests(unittest.TestCase):
               governor_decision: authorizedGovernorDecision,
               tool_name: 'spawner.dispatch',
               owner_system: 'spawner-ui',
-              action_type: 'launch_mission'
+              action_type: 'launch_mission',
+              now: '2026-06-09T11:55:00.000Z'
             });
             const unsignedKeyedGovernorConsumerVerification = core.verifyHarnessCoreGovernorToolAuthority({
               governor_decision: authorizedGovernorDecision,
               tool_name: 'spawner.dispatch',
               owner_system: 'spawner-ui',
               action_type: 'launch_mission',
-              governor_hmac_key: 'test-secret'
+              governor_hmac_key: 'test-secret',
+              now: '2026-06-09T11:55:00.000Z'
             });
             const signedGovernorDecision = core.signHarnessCoreGovernorDecision(authorizedGovernorDecision, {
               key: 'test-secret',
@@ -570,7 +580,8 @@ class TypeScriptContractTests(unittest.TestCase):
               owner_system: 'spawner-ui',
               action_type: 'launch_mission',
               governor_hmac_key: 'test-secret',
-              governor_hmac_key_id: 'local-test'
+              governor_hmac_key_id: 'local-test',
+              now: '2026-06-09T11:55:00.000Z'
             });
             const tamperedSignedGovernorDecision = JSON.parse(JSON.stringify(signedGovernorDecision));
             tamperedSignedGovernorDecision.tool_ledgers[0].tool_name = 'spawner.dispatch.forged';
@@ -580,7 +591,8 @@ class TypeScriptContractTests(unittest.TestCase):
               owner_system: 'spawner-ui',
               action_type: 'launch_mission',
               governor_hmac_key: 'test-secret',
-              governor_hmac_key_id: 'local-test'
+              governor_hmac_key_id: 'local-test',
+              now: '2026-06-09T11:55:00.000Z'
             });
             const boundLedgerRow = core.boundHarnessCoreLedgerRow({
               ledger: authorizedGovernorDecision.tool_ledgers[0],
@@ -598,7 +610,8 @@ class TypeScriptContractTests(unittest.TestCase):
               governor_decision: copiedGovernorDecision,
               tool_name: 'spawner.dispatch',
               owner_system: 'spawner-ui',
-              action_type: 'launch_mission'
+              action_type: 'launch_mission',
+              now: '2026-06-09T11:55:00.000Z'
             });
             const unboundFreshEnvelope = JSON.parse(JSON.stringify(envelope));
             unboundFreshEnvelope.freshness.fresh_user_intent_ref = {
@@ -756,6 +769,7 @@ class TypeScriptContractTests(unittest.TestCase):
               nProducerGovernorVerification,
               tooNewGovernorVerification,
               authorizedGovernorDecision,
+              nonExpiringGovernorDecision,
               finalizedAuthorizedLedger,
               governorConsumerVerification,
               unsignedKeyedGovernorConsumerVerification,
@@ -831,6 +845,7 @@ class TypeScriptContractTests(unittest.TestCase):
         self.assertEqual(payload["protectedRunner"]["promotion_decision"]["verdict"], "not_ready")
         self.assertIn("protected_component_requires_approval", payload["protectedRunner"]["promotion_decision"]["summary"])
         self.assertEqual(payload["envelope"]["schema_version"], "turn-intent-envelope-vnext")
+        self.assertEqual(payload["envelope"]["turn_id"], "turn:spawner-edge")
         self.assertEqual(payload["envelope"]["selected_move"], "execute_action")
         self.assertEqual(payload["envelope"]["action_authority"]["state"], "executable")
         self.assertEqual(payload["envelope"]["freshness"]["fresh_user_intent_ref"]["kind"], "fresh_user_intent")
@@ -867,6 +882,12 @@ class TypeScriptContractTests(unittest.TestCase):
         self.assertIn("wire_contract_no_overlap", payload["tooNewGovernorVerification"]["reason_codes"])
         self.assertEqual(payload["authorizedGovernorDecision"]["outcome"], "execute")
         self.assertEqual(payload["authorizedGovernorDecision"]["authorizations"][0]["verdict"], "allow")
+        self.assertEqual(payload["authorizedGovernorDecision"]["authorizations"][0]["expires_at"], "2026-06-09T12:00:00.000Z")
+        self.assertEqual(
+            payload["authorizedGovernorDecision"]["tool_ledgers"][0]["authorization"]["expires_at"],
+            "2026-06-09T12:00:00.000Z",
+        )
+        self.assertNotIn("expires_at", payload["nonExpiringGovernorDecision"]["authorizations"][0])
         self.assertEqual(payload["authorizedGovernorDecision"]["tool_ledgers"][0]["tool_name"], "spawner.dispatch")
         self.assertEqual(
             payload["authorizedGovernorDecision"]["tool_ledgers"][0]["authorization"]["capability_id"],
@@ -885,6 +906,7 @@ class TypeScriptContractTests(unittest.TestCase):
         self.assertFalse(payload["tamperedSignedGovernorConsumerVerification"]["allowed"])
         self.assertIn("governor_signature_invalid", payload["tamperedSignedGovernorConsumerVerification"]["reason_codes"])
         self.assertEqual(payload["boundLedgerRow"]["turn_id"], payload["authorizedGovernorDecision"]["turn_id"])
+        self.assertEqual(payload["boundLedgerRow"]["turn_id"], "turn:spawner-edge")
         self.assertEqual(
             payload["boundLedgerRow"]["authorization_decision_id"],
             payload["authorizedGovernorDecision"]["authorizations"][0]["decision_id"],

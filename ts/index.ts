@@ -2,6 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 
 export const HARNESS_CORE_WIRE_CONTRACT_VERSION = 1;
 export const HARNESS_CORE_MIN_WIRE_CONTRACT_VERSION = 1;
+const DEFAULT_AUTHORIZATION_TTL_SECONDS = 600;
 
 export type HarnessCoreSchemaVersion = 'turn-intent-envelope-vnext';
 export type HarnessCoreAuthorizationSchemaVersion = 'authorization-decision-v1';
@@ -1050,6 +1051,7 @@ export function createHarnessCoreActionEnvelopeVNext(input: {
   mutationClass: HarnessCoreActionMutationClass;
   source: string;
   reason: string;
+  turnId?: string | null;
   requestId?: string | null;
   actorKind?: 'human' | 'agent' | 'system';
   actorIdRef?: string | null;
@@ -1073,7 +1075,7 @@ export function createHarnessCoreActionEnvelopeVNext(input: {
   const actionType = actionTypeForHarnessMutation(input.mutationClass, input.publishes);
   const requiresConfirmation =
     input.requiresHumanConfirmation === true || HARNESS_CORE_RISK_ORDER[riskTier] >= HARNESS_CORE_RISK_ORDER.high;
-  const turnId = safeHarnessCoreId('turn', `${input.surface}:${input.source}:${requestId}`);
+  const turnId = input.turnId?.trim() || safeHarnessCoreId('turn', `${input.surface}:${input.source}:${requestId}`);
   const trace = createHarnessCoreTraceRef({
     id: `${input.surface}:${input.source}:${requestId}`,
     summary: input.reason,
@@ -1611,6 +1613,7 @@ export function createHarnessCoreAuthorizedGovernorDecision(input: {
   reply_instruction?: string;
   now?: string;
   idempotency_key?: string;
+  ttl_seconds?: number | null;
 }): GovernorDecisionV1 {
   const hasActionSelector = Boolean(input.action_id || input.capability_id);
   const action =
@@ -1647,6 +1650,11 @@ export function createHarnessCoreAuthorizedGovernorDecision(input: {
       : action.requires_confirmation
         ? 'interrupt'
         : 'allow';
+  const ttlSeconds = input.ttl_seconds === undefined ? DEFAULT_AUTHORIZATION_TTL_SECONDS : input.ttl_seconds;
+  const expiresAt =
+    verdict === 'allow' && ttlSeconds !== null
+      ? new Date(Date.parse(now) + ttlSeconds * 1000).toISOString()
+      : undefined;
   const authorization: AuthorizationDecisionV1 = {
     schema_version: 'authorization-decision-v1',
     wire_contract_version: HARNESS_CORE_WIRE_CONTRACT_VERSION,
@@ -1686,6 +1694,7 @@ export function createHarnessCoreAuthorizedGovernorDecision(input: {
       publish_allowed: freshnessReasons.length === 0 && authorityReasons.length === 0 && action.action_type === 'publish',
       ...(freshnessReasons.length === 0 && authorityReasons.length === 0 ? input.restrictions || {} : {})
     },
+    ...(expiresAt ? { expires_at: expiresAt } : {}),
     trace
   };
   const ledgerId = safeHarnessCoreId('ledger', input.idempotency_key || `${input.envelope.turn_id}:${action.action_id}`);

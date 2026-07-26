@@ -589,6 +589,7 @@ export declare function createHarnessCoreActionEnvelopeVNext(input: {
     mutationClass: HarnessCoreActionMutationClass;
     source: string;
     reason: string;
+    turnId?: string | null;
     requestId?: string | null;
     actorKind?: 'human' | 'agent' | 'system';
     actorIdRef?: string | null;
@@ -654,6 +655,7 @@ export declare function createHarnessCoreAuthorizedGovernorDecision(input: {
     reply_instruction?: string;
     now?: string;
     idempotency_key?: string;
+    ttl_seconds?: number | null;
 }): GovernorDecisionV1;
 export declare function finalizeHarnessCoreToolCallLedger(input: {
     ledger: ToolCallLedgerV1;

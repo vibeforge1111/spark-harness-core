@@ -4,7 +4,7 @@ import hashlib
 import re
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -30,6 +30,8 @@ LEDGER_ROW_COLUMNS = (
     "summary",
     "ledger_json",
 )
+
+_DEFAULT_AUTHORIZATION_TTL_SECONDS = 600
 
 
 def _now() -> str:
@@ -263,6 +265,7 @@ class HarnessKernel:
         selected_move: str,
         intent_summary: str,
         raw_turn_summary: str,
+        turn_id: str | None = None,
         evidence: list[dict[str, Any]] | None = None,
         proposed_actions: list[dict[str, Any]] | None = None,
         authority_state: str | None = None,
@@ -283,7 +286,7 @@ class HarnessKernel:
         state = authority_state or self._default_authority_state(selected_move, actions)
         envelope = {
             "schema_version": "turn-intent-envelope-vnext",
-            "turn_id": _id("turn"),
+            "turn_id": str(turn_id).strip() if turn_id is not None and str(turn_id).strip() else _id("turn"),
             "created_at": _now(),
             "surface": self.surface,
             "actor": {
@@ -348,6 +351,7 @@ class HarnessKernel:
         action: dict[str, Any],
         *,
         approval_ref: dict[str, Any] | None = None,
+        ttl_seconds: int | None = _DEFAULT_AUTHORIZATION_TTL_SECONDS,
     ) -> dict[str, Any]:
         validate_instance("turn-intent-envelope-vnext", envelope)
         risk = action["risk_tier"]
@@ -383,6 +387,14 @@ class HarnessKernel:
                 else {"required": False, "status": "not_required"}
             )
             reasons = ["Envelope authority and action risk satisfy the kernel policy."]
+        expires_at = None
+        if verdict == "allow" and ttl_seconds is not None:
+            expires_at = (
+                (datetime.now(UTC) + timedelta(seconds=ttl_seconds))
+                .replace(microsecond=0)
+                .isoformat()
+                .replace("+00:00", "Z")
+            )
         decision = {
             "schema_version": "authorization-decision-v1",
             "wire_contract_version": HARNESS_CORE_WIRE_CONTRACT_VERSION,
@@ -397,6 +409,7 @@ class HarnessKernel:
             "evidence": envelope["evidence"],
             "approval": approval,
             "restrictions": self._restrictions_for_decision(verdict, action),
+            **({"expires_at": expires_at} if expires_at else {}),
             "trace": trace_ref("authorization", "Authorization decision created by Spark Harness Core."),
         }
         return validate_instance("authorization-decision-v1", decision)
@@ -635,6 +648,60 @@ class HarnessKernel:
             summary=summary or f"Tool call refused by Harness Core authorization: {reason_text or verdict}.",
             idempotency_key=idempotency_key,
         )
+
+    def record_unproposed_refusal(
+        self,
+        *,
+        envelope: dict[str, Any],
+        action: dict[str, Any],
+        authorization: dict[str, Any],
+        tool_name: str,
+        output_path: str,
+        summary: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        verdict = str(authorization.get("verdict") or "")
+        if verdict == "allow":
+            raise ValueError("record_unproposed_refusal requires a non-allow authorization")
+        reason_text = ", ".join(str(reason) for reason in authorization.get("reasons") or [])
+        created_at = _now()
+        ledger = {
+            "schema_version": "tool-call-ledger-v1",
+            "wire_contract_version": HARNESS_CORE_WIRE_CONTRACT_VERSION,
+            "ledger_id": _idempotency_id("ledger", idempotency_key) if idempotency_key else _id("ledger"),
+            "created_at": created_at,
+            "turn_id": envelope["turn_id"],
+            "action_id": action["action_id"],
+            "capability_id": action["capability_id"],
+            "tool_name": tool_name,
+            "lifecycle": [
+                {
+                    "stage": "propose",
+                    "at": envelope["created_at"],
+                    "verdict": "failed",
+                    "summary": "Consumer-requested action was not proposed by the turn envelope.",
+                },
+                {"stage": "authorize", "at": authorization["created_at"], "verdict": "failed"},
+                {"stage": "execute", "at": created_at, "verdict": "skipped"},
+            ],
+            "authorization": authorization,
+            "arguments": {
+                "schema_valid": True,
+                "raw_ref": action["args_ref"],
+                "sanitized_ref": action["args_ref"],
+            },
+            "result": {
+                "status": "not_started",
+                "summary": summary or f"Tool call refused because it was not proposed by the envelope: {reason_text or verdict}.",
+                "sanitized_output_ref": artifact_ref("tool_output", output_path, summary or "Tool call refused before execution."),
+            },
+            "trace": (
+                idempotent_trace_ref("tool_call", f"unproposed-refusal:{idempotency_key}", f"Unproposed refusal for {tool_name}.")
+                if idempotency_key
+                else trace_ref("tool_call", f"Unproposed refusal for {tool_name}.")
+            ),
+        }
+        return validate_instance("tool-call-ledger-v1", ledger)
 
     def finalize_tool_call_ledger(
         self,

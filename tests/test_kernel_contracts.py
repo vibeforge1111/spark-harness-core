@@ -4,6 +4,7 @@ import json
 import sys
 import unittest
 from contextlib import redirect_stdout
+from datetime import UTC, datetime, timedelta
 from io import StringIO
 from pathlib import Path
 
@@ -194,6 +195,42 @@ class KernelContractTests(unittest.TestCase):
         invalid["action_authority"]["state"] = "chat_only"
         with self.assertRaises(SchemaValidationError):
             validate_instance("turn-intent-envelope-vnext", invalid)
+
+    def test_explicit_turn_id_roots_envelope_authorization_and_ledger(self) -> None:
+        kernel = HarnessKernel(surface="telegram")
+        action = kernel.proposed_action(
+            capability_id="capability:spawner-ui:spawner.dispatch",
+            action_type="launch_mission",
+            risk_tier="medium",
+            summary="Dispatch a governed mission.",
+            args_path="telegram://turns/telegram-edge/actions/spawner.dispatch",
+            requires_confirmation=False,
+        )
+        envelope = kernel.create_envelope(
+            selected_move="execute_action",
+            intent_summary="User asked Spark to dispatch a mission.",
+            raw_turn_summary="Fresh Telegram turn requested mission dispatch.",
+            turn_id="turn:telegram-edge",
+            evidence=[evidence_ref("fresh_user_intent", "telegram", "User explicitly requested mission dispatch.")],
+            proposed_actions=[action],
+            authority_state="executable",
+            risk_tier="medium",
+            confidence=0.93,
+        )
+        authorization = kernel.authorize(envelope, action)
+        ledger = kernel.record_tool_call(
+            envelope=envelope,
+            action=action,
+            authorization=authorization,
+            tool_name="spawner.dispatch",
+            status="success",
+            output_path="spawner://missions/telegram-edge/result",
+            summary="Spawner dispatch completed.",
+        )
+
+        self.assertEqual(envelope["turn_id"], "turn:telegram-edge")
+        self.assertEqual(authorization["turn_id"], "turn:telegram-edge")
+        self.assertEqual(ledger["turn_id"], "turn:telegram-edge")
 
     def test_authorization_interrupts_high_risk_action_without_approval(self) -> None:
         kernel = HarnessKernel(surface="cli")
@@ -501,6 +538,73 @@ class KernelContractTests(unittest.TestCase):
             governor_hmac_key_id="local-test",
         )
         self.assertTrue(wrapper_signed_verified["allowed"])
+
+    def test_allow_authorization_emits_default_expiry_and_expired_decision_denies(self) -> None:
+        kernel = HarnessKernel(surface="memory")
+        action = kernel.proposed_action(
+            capability_id="capability:domain-chip-memory:memory.write",
+            action_type="memory.write",
+            risk_tier="low",
+            summary="Write a memory item.",
+            args_path="memory://write.json",
+            requires_confirmation=False,
+        )
+        envelope = kernel.create_envelope(
+            selected_move="execute_action",
+            intent_summary="User explicitly asked Spark to remember a profile fact.",
+            raw_turn_summary="Remember the user's preferred editor.",
+            evidence=[evidence_ref("fresh_user_intent", "memory", "User explicitly authorized this memory write.")],
+            proposed_actions=[action],
+            authority_state="executable",
+            risk_tier="low",
+            confidence=0.95,
+        )
+        authorization = kernel.authorize(envelope, action)
+        created_at = datetime.fromisoformat(authorization["created_at"].replace("Z", "+00:00"))
+        expires_at = datetime.fromisoformat(authorization["expires_at"].replace("Z", "+00:00"))
+        self.assertGreaterEqual((expires_at - created_at).total_seconds(), 590)
+        self.assertLessEqual((expires_at - created_at).total_seconds(), 610)
+
+        ledger = kernel.record_tool_call(
+            envelope=envelope,
+            action=action,
+            authorization=authorization,
+            tool_name="domain-chip-memory.memory.write",
+            status="not_started",
+            output_path="builder://memory/write/not-started.json",
+            summary="Memory write is authorized and waiting to execute.",
+        )
+        decision = kernel.governor_decision(envelope, authorizations=[authorization], tool_ledgers=[ledger])
+        expired = kernel.verify_governor_execution_authority(
+            decision,
+            expected_capability_id="capability:domain-chip-memory:memory.write",
+            expected_action_type="memory.write",
+            tool_name="domain-chip-memory.memory.write",
+            now=(expires_at + timedelta(seconds=1)).astimezone(UTC).isoformat().replace("+00:00", "Z"),
+        )
+        self.assertFalse(expired["allowed"])
+        self.assertIn("authorization_expired", expired["reason_codes"])
+
+    def test_authorization_expiry_can_be_explicitly_omitted(self) -> None:
+        kernel = HarnessKernel(surface="memory")
+        action = kernel.proposed_action(
+            capability_id="capability:domain-chip-memory:memory.write",
+            action_type="memory.write",
+            risk_tier="low",
+            summary="Write a memory item.",
+            args_path="memory://write.json",
+            requires_confirmation=False,
+        )
+        envelope = kernel.create_envelope(
+            selected_move="execute_action",
+            intent_summary="User explicitly asked Spark to remember a profile fact.",
+            raw_turn_summary="Remember the user's preferred editor.",
+            evidence=[evidence_ref("fresh_user_intent", "memory", "User explicitly authorized this memory write.")],
+            proposed_actions=[action],
+            authority_state="executable",
+        )
+        authorization = kernel.authorize(envelope, action, ttl_seconds=None)
+        self.assertNotIn("expires_at", authorization)
 
     def test_authority_binding_ref_evidence_is_schema_valid(self) -> None:
         kernel = HarnessKernel(surface="memory")
@@ -1336,6 +1440,15 @@ class KernelContractTests(unittest.TestCase):
         self.assertIn("proposed_action_not_authorized", result.reason_codes)
         assert result.authorization_decision is not None
         self.assertEqual(result.authorization_decision["verdict"], "deny")
+        assert result.tool_call_ledger is not None
+        self.assertEqual(result.tool_call_ledger["authorization"]["verdict"], "deny")
+        self.assertEqual(result.tool_call_ledger["result"]["status"], "not_started")
+        self.assertEqual(result.tool_call_ledger["lifecycle"][0]["stage"], "propose")
+        self.assertEqual(result.tool_call_ledger["lifecycle"][0]["verdict"], "failed")
+        self.assertEqual(result.tool_call_ledger["lifecycle"][1]["stage"], "authorize")
+        self.assertEqual(result.tool_call_ledger["lifecycle"][1]["verdict"], "failed")
+        self.assertEqual(result.tool_call_ledger["lifecycle"][2]["stage"], "execute")
+        self.assertEqual(result.tool_call_ledger["lifecycle"][2]["verdict"], "skipped")
 
     def test_legacy_turn_intent_tuple_api_uses_shared_core(self) -> None:
         envelope = parse_turn_intent_envelope(legacy_envelope_payload(no_execution=True))
@@ -1373,6 +1486,69 @@ class KernelContractTests(unittest.TestCase):
         self.assertEqual(finalized["result"]["summary"], "Spawner dispatch raised inside the governed turn.")
         self.assertEqual(finalized["lifecycle"][-1]["stage"], "execute")
         self.assertEqual(finalized["lifecycle"][-1]["verdict"], "failed")
+
+    def test_governed_turn_dry_run_marks_artifacts_and_skips_execution(self) -> None:
+        kernel, decision = sample_governor_decision_with_pending_ledger()
+        executed = False
+
+        with governed_turn(
+            governor_decision=decision,
+            kernel=kernel,
+            tool_name="spawner.dispatch",
+            owner_system="spawner-ui",
+            action_type="launch_mission",
+            dry_run=True,
+            dry_run_summary="Dry-run dispatch skipped the spawner call.",
+        ) as turn:
+            self.assertFalse(turn.should_execute)
+            if turn.should_execute:
+                executed = True
+
+        self.assertFalse(executed)
+        self.assertTrue(turn.governor_decision["simulation"]["dry_run"])
+        self.assertTrue(turn.governor_decision["authorizations"][0]["simulation"]["dry_run"])
+        self.assertTrue(turn.governor_decision["tool_ledgers"][0]["simulation"]["dry_run"])
+        assert turn.finalized_ledger is not None
+        self.assertTrue(turn.finalized_ledger["simulation"]["dry_run"])
+        self.assertEqual(turn.finalized_ledger["result"]["status"], "not_started")
+        self.assertEqual(turn.finalized_ledger["lifecycle"][-1]["verdict"], "skipped")
+        validate_instance("governor-decision-v1", turn.governor_decision)
+        validate_instance("tool-call-ledger-v1", turn.finalized_ledger)
+
+    def test_governed_turn_dry_run_refuses_signed_decision_without_mutation(self) -> None:
+        kernel, decision = sample_governor_decision_with_pending_ledger()
+        signed = sign_governor_decision(
+            decision,
+            key="test-secret",
+            key_id="local-test",
+            nonce="nonce:dry-run-refusal",
+            created_at="2026-06-15T00:00:00.000Z",
+        )
+        original = clone(signed)
+
+        with self.assertRaisesRegex(ValueError, "cannot retrofit a signed governor decision"):
+            governed_turn(
+                governor_decision=signed,
+                kernel=kernel,
+                tool_name="spawner.dispatch",
+                owner_system="spawner-ui",
+                action_type="launch_mission",
+                dry_run=True,
+            )
+
+        self.assertEqual(signed, original)
+
+    def test_simulation_marker_schema_rejects_non_dry_run_values(self) -> None:
+        _, decision = sample_governor_decision_with_pending_ledger()
+        malformed = clone(decision)
+        malformed["simulation"] = {
+            "dry_run": False,
+            "execution_skipped": True,
+            "reason": "This marker must not validate as a dry run.",
+        }
+
+        with self.assertRaises(SchemaValidationError):
+            validate_instance("governor-decision-v1", malformed)
 
     def test_governed_turn_refuses_without_governor_decision(self) -> None:
         with self.assertRaisesRegex(ValueError, "requires a governor decision"):
