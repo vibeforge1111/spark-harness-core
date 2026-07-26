@@ -1,5 +1,8 @@
 import { createHmac, randomUUID } from 'node:crypto';
 
+export const HARNESS_CORE_WIRE_CONTRACT_VERSION = 1;
+export const HARNESS_CORE_MIN_WIRE_CONTRACT_VERSION = 1;
+
 export type HarnessCoreSchemaVersion = 'turn-intent-envelope-vnext';
 export type HarnessCoreAuthorizationSchemaVersion = 'authorization-decision-v1';
 export type HarnessCoreToolLedgerSchemaVersion = 'tool-call-ledger-v1';
@@ -159,6 +162,7 @@ export interface TurnIntentEnvelopeVNext {
 
 export interface AuthorizationDecisionV1 {
   schema_version: HarnessCoreAuthorizationSchemaVersion;
+  wire_contract_version: number;
   decision_id: string;
   created_at: string;
   turn_id: string;
@@ -187,6 +191,7 @@ export interface AuthorizationDecisionV1 {
 
 export interface ToolCallLedgerV1 {
   schema_version: HarnessCoreToolLedgerSchemaVersion;
+  wire_contract_version: number;
   ledger_id: string;
   created_at: string;
   turn_id: string;
@@ -247,6 +252,7 @@ export interface GovernorDecisionSignatureV1 {
 
 export interface GovernorDecisionV1 {
   schema_version: HarnessCoreGovernorSchemaVersion;
+  wire_contract_version: number;
   decision_id: string;
   created_at: string;
   surface: HarnessCoreSurface;
@@ -339,6 +345,31 @@ export function signHarnessCoreGovernorDecision<T extends GovernorDecisionV1>(
       signature: hmacSha256Hex(harnessCoreGovernorDecisionSignaturePayload(decision as unknown as Record<string, unknown>, signature), key)
     }
   } as T;
+}
+
+export interface HarnessCoreWireContractNegotiation {
+  allowed: boolean;
+  agreed_version: number | null;
+  reason_codes: string[];
+}
+
+export function negotiateHarnessCoreWireContract(input: {
+  producer_version: number;
+  producer_min_version?: number | null;
+  consumer_version?: number | null;
+  consumer_min_version?: number | null;
+}): HarnessCoreWireContractNegotiation {
+  const consumerVersion = input.consumer_version ?? HARNESS_CORE_WIRE_CONTRACT_VERSION;
+  const producerMin = input.producer_min_version ?? Math.max(1, input.producer_version - 1);
+  const consumerMin = input.consumer_min_version ?? Math.max(1, consumerVersion - 1);
+  if (input.producer_version < producerMin || consumerVersion < consumerMin) {
+    return { allowed: false, agreed_version: null, reason_codes: ['wire_contract_invalid_range'] };
+  }
+  const agreedVersion = Math.min(input.producer_version, consumerVersion);
+  if (agreedVersion < Math.max(producerMin, consumerMin)) {
+    return { allowed: false, agreed_version: null, reason_codes: ['wire_contract_no_overlap'] };
+  }
+  return { allowed: true, agreed_version: agreedVersion, reason_codes: [] };
 }
 
 export function harnessCoreGovernorDecisionSignatureReasonCodes(input: {
@@ -1289,6 +1320,7 @@ export function createHarnessCoreGovernorDecision(input: {
     authorizations.some((authorization) => authorization.approval.required);
   return {
     schema_version: 'governor-decision-v1',
+    wire_contract_version: HARNESS_CORE_WIRE_CONTRACT_VERSION,
     decision_id: safeHarnessCoreId('governor-decision', `${input.envelope.turn_id}:${outcome}`),
     created_at: new Date().toISOString(),
     surface: input.envelope.surface,
@@ -1460,6 +1492,11 @@ export function verifyHarnessCoreGovernorExecutionAuthority(input: {
 
   const reasonCodes: string[] = [];
   reasonCodes.push(
+    ...negotiateHarnessCoreWireContract({
+      producer_version: Number(governorDecision.wire_contract_version || 0)
+    }).reason_codes
+  );
+  reasonCodes.push(
     ...harnessCoreGovernorDecisionSignatureReasonCodes({
       governor_decision: governorDecision,
       key: input.governor_hmac_key || null,
@@ -1612,6 +1649,7 @@ export function createHarnessCoreAuthorizedGovernorDecision(input: {
         : 'allow';
   const authorization: AuthorizationDecisionV1 = {
     schema_version: 'authorization-decision-v1',
+    wire_contract_version: HARNESS_CORE_WIRE_CONTRACT_VERSION,
     decision_id: safeHarnessCoreId('decision', `${input.envelope.turn_id}:${action.action_id}`),
     created_at: now,
     turn_id: input.envelope.turn_id,
@@ -1653,6 +1691,7 @@ export function createHarnessCoreAuthorizedGovernorDecision(input: {
   const ledgerId = safeHarnessCoreId('ledger', input.idempotency_key || `${input.envelope.turn_id}:${action.action_id}`);
   const ledger: ToolCallLedgerV1 = {
     schema_version: 'tool-call-ledger-v1',
+    wire_contract_version: HARNESS_CORE_WIRE_CONTRACT_VERSION,
     ledger_id: ledgerId,
     created_at: now,
     turn_id: input.envelope.turn_id,
@@ -1696,13 +1735,14 @@ export function createHarnessCoreAuthorizedGovernorDecision(input: {
       : trace
   };
 
-  return createHarnessCoreGovernorDecision({
+  const governorDecision = createHarnessCoreGovernorDecision({
     envelope: input.envelope,
     authorizations: [authorization],
     tool_ledgers: [ledger],
     reply_style: input.reply_style,
     reply_instruction: input.reply_instruction
   });
+  return governorDecision;
 }
 
 function executeStageVerdictForHarnessStatus(status: ToolCallLedgerV1['result']['status']): ToolCallLedgerV1['lifecycle'][number]['verdict'] {

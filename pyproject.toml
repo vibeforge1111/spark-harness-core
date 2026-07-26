@@ -7,7 +7,7 @@ name = "spark-harness-core"
 version = "0.1.0"
 description = "Spark newborn agent harness kernel and language-neutral contracts"
 readme = "README.md"
-requires-python = ">=3.11,<3.14"
+requires-python = ">=3.11,<3.15"
 license = "MIT"
 dependencies = [
     "jsonschema>=4.22.0",
@@ -23,3 +23,5 @@ package-dir = {"" = "src"}
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.data-files]
+"share/spark-harness-core/schemas" = ["schemas/*.schema.json"]

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -19,13 +20,20 @@ def schema_dir() -> Path:
     configured = os.environ.get("SPARK_HARNESS_SCHEMA_DIR")
     if configured:
         return Path(configured)
-    return Path(__file__).resolve().parents[2] / "schemas"
+    source_checkout = Path(__file__).resolve().parents[2] / "schemas"
+    if source_checkout.is_dir():
+        return source_checkout
+    return Path(sys.prefix) / "share" / "spark-harness-core" / "schemas"
 
 
 @lru_cache(maxsize=1)
 def load_schemas() -> dict[str, dict[str, Any]]:
     schemas: dict[str, dict[str, Any]] = {}
-    for path in sorted(schema_dir().glob("*.schema.json")):
+    directory = schema_dir()
+    paths = sorted(directory.glob("*.schema.json"))
+    if not paths:
+        raise FileNotFoundError(f"no Spark Harness schema documents found in {directory}")
+    for path in paths:
         with path.open("r", encoding="utf-8") as handle:
             schema = json.load(handle)
         schemas[path.name] = schema
@@ -96,4 +104,3 @@ def list_schema_ids() -> list[str]:
             seen.add(schema_id)
             ids.append(schema_id)
     return sorted(ids)
-
