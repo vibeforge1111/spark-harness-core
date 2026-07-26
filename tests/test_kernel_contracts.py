@@ -1515,6 +1515,41 @@ class KernelContractTests(unittest.TestCase):
         validate_instance("governor-decision-v1", turn.governor_decision)
         validate_instance("tool-call-ledger-v1", turn.finalized_ledger)
 
+    def test_governed_turn_dry_run_refuses_signed_decision_without_mutation(self) -> None:
+        kernel, decision = sample_governor_decision_with_pending_ledger()
+        signed = sign_governor_decision(
+            decision,
+            key="test-secret",
+            key_id="local-test",
+            nonce="nonce:dry-run-refusal",
+            created_at="2026-06-15T00:00:00.000Z",
+        )
+        original = clone(signed)
+
+        with self.assertRaisesRegex(ValueError, "cannot retrofit a signed governor decision"):
+            governed_turn(
+                governor_decision=signed,
+                kernel=kernel,
+                tool_name="spawner.dispatch",
+                owner_system="spawner-ui",
+                action_type="launch_mission",
+                dry_run=True,
+            )
+
+        self.assertEqual(signed, original)
+
+    def test_simulation_marker_schema_rejects_non_dry_run_values(self) -> None:
+        _, decision = sample_governor_decision_with_pending_ledger()
+        malformed = clone(decision)
+        malformed["simulation"] = {
+            "dry_run": False,
+            "execution_skipped": True,
+            "reason": "This marker must not validate as a dry run.",
+        }
+
+        with self.assertRaises(SchemaValidationError):
+            validate_instance("governor-decision-v1", malformed)
+
     def test_governed_turn_refuses_without_governor_decision(self) -> None:
         with self.assertRaisesRegex(ValueError, "requires a governor decision"):
             governed_turn(
